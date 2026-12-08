@@ -1,11 +1,11 @@
 {
-  "version": "2.2.0",
-  "notes": "MediaMango 2.2.0 for Apple Silicon. CleanMango action reordering and Rename, media acceleration controls, improved previews, app uninstallation, and reliability fixes. Developer ID signed and notarised by Apple.",
-  "pub_date": "2026-12-08T10:54:46.000Z",
+  "version": "2.2.1",
+  "notes": "MediaMango 2.2.1 for macOS. Updated app build, signed and notarized by Apple.",
+  "pub_date": "2026-12-08T16:58:37.442Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaEZNQTdaK3RkUHlRYlBDR3BXNkxaL3hSSGFxM2taU0paemFBUmJxZ1Z2eE44Q2VTa0hCKzQ0SDZrNjV4VlZXZ0hUSUluQUV3UUZySHJmZUs4amR6M0swQnNnMFcyY2dRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzI3Mjg2CWZpbGU6TWVkaWFNYW5nby5hcHAudGFyLmd6CmVpNjhMRVhLOXpMODRaa2h6d0w5YncwNkhqell0eEVCWlpaNTQyUEd1d2laeXFSRTcvcTZTQlRqTkRpN1grcFlKR1BpVFRGQ0RDYjNneDd2QnRPUkJRPT0K",
-      "url": "https://github.com/CSASD/mediamango-downloads/releases/download/macos-v2.2.0/MediaMango.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaEZNQTdaK3RkUDFTNWtkRmVRVWFhcWE5QVJaWGQvbUFxSFBHRjJydDhhVnNDOGpyK2drMUZ1UG1zTk5jaXEzTkZmbDMxTHNQMGFzWGNISDBOVG93b2xMQzFRWVBqUndnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzQ5MTE0CWZpbGU6TWVkaWFNYW5nby5hcHAudGFyLmd6ClQyOTNQMm1BZlJYZk9lOHk0VDJtZ1hLTHczYmZTbEw0VHdJeTRvZmpscVVvVHpzR1AwQnlYY05TNEFsbE9NRGdNbC9YVERPaXVmcmt5anZxeStmQ0N3PT0K",
+      "url": "https://github.com/CSASD/mediamango-downloads/releases/download/macos-v2.2.1/MediaMango.app.tar.gz"
     }
   }
 }
