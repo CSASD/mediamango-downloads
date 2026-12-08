@@ -1,0 +1,199 @@
+name: Publish platform update
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Verified platform release tag
+        required: true
+        default: macos-v2.2.0
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mediamango-update-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Publish verified packages and advance the selected feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          node --input-type=module <<'JS'
+          // Publish a verified draft, then atomically advance only its platform's feed.
+          const platforms = {
+            macos: { os: 'macos-latest', target: 'aarch64-apple-darwin', bundles: 'app,dmg', updater: 'darwin', architecture: 'arm64' },
+            windows: { os: 'windows-latest', target: 'x86_64-pc-windows-msvc', bundles: 'nsis', updater: 'windows', architecture: 'x64' },
+            linux: { os: 'ubuntu-22.04', target: 'x86_64-unknown-linux-gnu', bundles: 'appimage,deb,rpm', updater: 'linux', architecture: 'x64' },
+          };
+          
+          function parseReleaseTag(tag) {
+            const match = /^(?:(macos|windows|linux)-)?v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/.exec(tag || '');
+            if (!match || match[0] !== tag) throw new Error('Use v<version> or macos-v<version>, windows-v<version>, linux-v<version> (stable x.y.z).');
+            return { platform: match[1] || null, version: match[2] };
+          }
+          
+          
+          
+          export const repository = 'CSASD/mediamango-downloads';
+          const apiRoot = `/repos/${repository}`;
+          const feedBranch = 'updates';
+          
+          export async function githubRequest(path, { method = 'GET', body, raw = false, allowMissing = false } = {}) {
+            const token = process.env.GH_TOKEN;
+            if (!token) throw new Error('GH_TOKEN is required (Contents read/write on the downloads repository).');
+            const response = await fetch(`https://api.github.com${path}`, {
+              method, signal: AbortSignal.timeout(60_000),
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: raw ? 'application/octet-stream' : 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+                ...(body ? { 'Content-Type': 'application/json' } : {}),
+              },
+              ...(body ? { body: JSON.stringify(body) } : {}),
+            });
+            if (allowMissing && response.status === 404) return null;
+            if (!response.ok) throw new Error(`GitHub ${method} ${path} failed (${response.status}).`);
+            return raw ? response.text() : response.json();
+          }
+          
+          function platformRelease(tag) {
+            const parsed = parseReleaseTag(tag);
+            if (!parsed.platform) throw new Error('Publishing requires a platform tag, for example macos-v2.0.1.');
+            return { ...parsed, ...platforms[parsed.platform] };
+          }
+          
+          async function findRelease(tag, request) {
+            const published = await request(`${apiRoot}/releases/tags/${tag}`, { allowMissing: true });
+            if (published) return published;
+            // Drafts have pending tags, so GitHub's release-by-tag endpoint cannot find
+            // them. Enumerate authenticated releases, including older pages of drafts.
+            for (let page = 1; ; page++) {
+              const releases = await request(`${apiRoot}/releases?per_page=100&page=${page}`);
+              const match = releases.find(release => release.tag_name === tag);
+              if (match) return match;
+              if (releases.length < 100) return null;
+            }
+          }
+          
+          export async function assertDraftRelease(tag, { request = githubRequest } = {}) {
+            platformRelease(tag);
+            const release = await findRelease(tag, request);
+            if (release && !release.draft) throw new Error('This release is already published. Use a new version; never rebuild published packages.');
+            if (release?.assets.some(asset => asset.name === 'release-verification.json')) {
+              throw new Error('This draft is already verified. Publish it or use a new version instead of rebuilding verified packages.');
+            }
+          }
+          
+          export function validatePlatformFeed(tag, feed, release) {
+            feed = structuredClone(feed);
+            const { updater, version } = platformRelease(tag);
+            const expectedKey = updater === 'darwin' ? 'darwin-aarch64' : `${updater}-x86_64`;
+            if (release.tag_name !== tag || release.prerelease || feed.version?.replace(/^v/, '') !== version) {
+              throw new Error('Release tag, stable app version and update metadata must match.');
+            }
+            const entries = Object.entries(feed.platforms || {});
+            if (!feed.platforms?.[expectedKey] || entries.some(([key]) => key !== expectedKey && !key.startsWith(`${expectedKey}-`))) {
+              throw new Error('Update metadata must contain only the selected platform and architecture.');
+            }
+            const prefix = `https://github.com/${repository}/releases/download/${tag}/`;
+            const packageSuffix = { darwin: '.app.tar.gz', windows: '.exe', linux: '.AppImage' }[updater];
+            for (const [, entry] of entries) {
+              // tauri-action v1 emits API asset URLs. Resolve only IDs belonging to this
+              // release into public package URLs; desktop clients need no GitHub token.
+              const canonical = asset => `${prefix}${encodeURIComponent(asset.name)}`;
+              const asset = release.assets.find(asset => asset.browser_download_url === entry.url || canonical(asset) === entry.url
+                || `https://api.github.com${apiRoot}/releases/assets/${asset.id}` === entry.url);
+              const draftPrefix = `https://github.com/${repository}/releases/download/untagged-`;
+              const pendingUrl = asset && release.draft && asset.browser_download_url.startsWith(draftPrefix)
+                && asset.browser_download_url.endsWith(`/${encodeURIComponent(asset.name)}`);
+              if (!asset || !asset.name.endsWith(packageSuffix) || (!asset.browser_download_url.startsWith(prefix) && !pendingUrl) || asset.size <= 0
+                  || typeof entry.signature !== 'string' || !entry.signature.trim()) {
+                throw new Error('Every update needs a signed package attached to this platform release.');
+              }
+              entry.url = canonical(asset);
+            }
+            return feed;
+          }
+          
+          function compareVersions(a, b) {
+            const left = parseReleaseTag(`v${a.replace(/^v/, '')}`).version.split('.').map(BigInt);
+            const right = parseReleaseTag(`v${b.replace(/^v/, '')}`).version.split('.').map(BigInt);
+            for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
+            return 0;
+          }
+          
+          export async function publishPlatformUpdate(tag, { request = githubRequest } = {}) {
+            const { platform, updater, target } = platformRelease(tag);
+            const release = await findRelease(tag, request);
+            if (!release) throw new Error(`Release ${tag} was not found. Wait for its build to create a draft.`);
+            const assetText = async name => {
+              const asset = release.assets.find(item => item.name === name && item.size > 0);
+              if (!asset) throw new Error(`Release is missing ${name}. Wait for the complete successful build.`);
+              return request(`${apiRoot}/releases/assets/${asset.id}`, { raw: true });
+            };
+            const feed = validatePlatformFeed(tag, JSON.parse(await assetText('latest.json')), release);
+            const evidence = JSON.parse(await assetText('release-verification.json'));
+            if (evidence.tag !== tag || evidence.platform !== platform || evidence.target !== target || !/^[a-f0-9]{40}$/.test(evidence.sourceSha || '')) {
+              throw new Error('Packaged-runtime verification does not belong to this release.');
+            }
+            if (evidence.runtime?.packaged_runtime !== 'passed') {
+              throw new Error('The packaged app must pass its native runtime verification before publishing.');
+            }
+            if (platform === 'macos' && (evidence.runtime.distribution?.publisherSigned !== true || evidence.runtime.distribution?.notarized !== true)) {
+              throw new Error('Mac releases must pass Developer ID signing and notarization checks before publishing.');
+            }
+            if (platform === 'windows' && evidence.runtime.distribution?.publisherSigned !== true) {
+              throw new Error('Direct Windows releases must pass publisher-signature verification before publishing.');
+            }
+            // Match metadata to the signatures shipped by the signed build. The app also
+            // verifies the package cryptographically against its embedded public key.
+            for (const entry of new Map(Object.values(feed.platforms).map(entry => [entry.url, entry])).values()) {
+              const name = decodeURIComponent(new URL(entry.url).pathname.split('/').at(-1));
+              if ((await assetText(`${name}.sig`)).trim() !== entry.signature.trim()) {
+                throw new Error('Update metadata and attached package signature disagree.');
+              }
+            }
+            const feedPath = `${apiRoot}/contents/${updater}/latest.json`;
+            const branch = await request(`${apiRoot}/git/ref/heads/${feedBranch}`, { allowMissing: true });
+            const previous = branch ? await request(`${feedPath}?ref=${feedBranch}`, { allowMissing: true }) : null;
+            const content = `${JSON.stringify(feed, null, 2)}\n`;
+            if (previous) {
+              const old = JSON.parse(Buffer.from(previous.content, 'base64').toString('utf8'));
+              const order = compareVersions(feed.version, old.version);
+              if (order < 0) throw new Error('Refusing to replace this platform feed with an older version.');
+              if (order === 0 && JSON.stringify(old) !== JSON.stringify(feed)) {
+                throw new Error('This platform version is already published with different metadata. Use a new version.');
+              }
+              if (order === 0) return { tag, platform, unchanged: true };
+            }
+            if (!branch) {
+              const repo = await request(apiRoot);
+              const base = await request(`${apiRoot}/git/ref/heads/${encodeURIComponent(repo.default_branch)}`);
+              await request(`${apiRoot}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${feedBranch}`, sha: base.object.sha } });
+            }
+            // Publish packages before the feed refers to them. A failed feed commit can
+            // be retried with this same tag; the old feed remains intact in the meantime.
+            if (release.draft) await request(`${apiRoot}/releases/${release.id}`, {
+              method: 'PATCH', body: { draft: false, make_latest: 'false' },
+            });
+            await request(feedPath, {
+              method: 'PUT', body: {
+                branch: feedBranch, message: `Release ${tag}`, content: Buffer.from(content).toString('base64'),
+                ...(previous ? { sha: previous.sha } : {}),
+              },
+            });
+            return { tag, platform, unchanged: false };
+          }
+          
+          console.log(JSON.stringify(await publishPlatformUpdate(process.env.RELEASE_TAG)));
+          JS
